@@ -1,48 +1,70 @@
-FROM quay.io/condaforge/miniforge3
 
-# if you forked pandas, you can pass in your own GitHub username to use your fork
-# i.e. gh_username=myname
-ARG gh_username=pandas-dev
-ARG pandas_home="/home/pandas"
+FROM python:3.6-slim
 
-# Avoid warnings by switching to noninteractive
-ENV DEBIAN_FRONTEND=noninteractive
-
-# Configure apt and install packages
-RUN apt-get update \
-    && apt-get -y install --no-install-recommends apt-utils dialog 2>&1 \
-    #
-    # Verify git, process tools, lsb-release (common in install instructions for CLIs) installed
-    && apt-get -y install git iproute2 procps iproute2 lsb-release \
-    #
-    # cleanup
-    && apt-get autoremove -y \
-    && apt-get clean -y \
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    git \
+    gcc \
+    g++ \
     && rm -rf /var/lib/apt/lists/*
 
-# Switch back to dialog for any ad-hoc use of apt-get
-ENV DEBIAN_FRONTEND=dialog
+# Set working directory
+WORKDIR /testbed
 
-# Clone pandas repo
-RUN mkdir "$pandas_home" \
-    && git clone "https://github.com/$gh_username/pandas.git" "$pandas_home" \
-    && cd "$pandas_home" \
-    && git remote add upstream "https://github.com/pandas-dev/pandas.git" \
-    && git pull upstream master
+# Copy all source files
+COPY . .
 
-# Because it is surprisingly difficult to activate a conda environment inside a DockerFile
-# (from personal experience and per https://github.com/ContinuumIO/docker-images/issues/89),
-# we just update the base/root one from the 'environment.yml' file instead of creating a new one.
-#
-# Set up environment
-RUN conda install -y mamba
-RUN mamba env update -n base -f "$pandas_home/environment.yml"
+# Install numpy first with the required version
+RUN pip install --no-cache-dir 'numpy==1.13.3'
 
-# Build C extensions and pandas
-SHELL ["/bin/bash", "-c"]
-RUN . /opt/conda/etc/profile.d/conda.sh \
-    && conda activate base \
-    && cd "$pandas_home" \
-    && export \
-    && python setup.py build_ext -j 4 \
-    && python -m pip install -e .
+# Install other build dependencies with specific Cython version
+RUN pip install --no-cache-dir \
+    setuptools \
+    wheel \
+    'cython==0.29.21' \
+    versioneer \
+    'python-dateutil>=2.5.0' \
+    'pytz>=2011k' \
+    tempita
+
+# Clean any partial builds
+RUN python setup.py clean --all
+
+# Set Cython and build environment variables
+ENV CFLAGS="-DCYTHON_USE_TYPE_SPECS=1" \
+    CYTHONIZE="1" \
+    PANDAS_CI="1" \
+    CYTHON_LANGUAGE_LEVEL="3" \
+    NPY_NO_DEPRECATED_API="NPY_1_7_API_VERSION" \
+    WITH_CYTHON="1" \
+    PYTHONPATH="/testbed"
+
+# Create Cython directives file with safer settings
+RUN echo "# cython: language_level=3" > cython.pxi && \
+    echo "# cython: boundscheck=False" >> cython.pxi && \
+    echo "# cython: wraparound=False" >> cython.pxi && \
+    echo "# cython: cdivision=True" >> cython.pxi && \
+    echo "# cython: nonecheck=False" >> cython.pxi && \
+    echo "# cython: initializedcheck=False" >> cython.pxi && \
+    echo "# cython: with_gil=True" >> cython.pxi
+
+ENV CFLAGS="-Wno-error=cpp"
+
+# Build and install pandas
+RUN python setup.py build_ext --inplace --force && \
+    python setup.py develop
+
+# Install test dependencies including hypothesis with a specific version, jinja2, and nose
+RUN pip install --no-cache-dir pytest pytest-xdist 'hypothesis==4.57.1' jinja2 nose
+
+# Create output directory
+RUN mkdir -p /dodo_agent_outputs
+
+# Command to run specific tests
+CMD pytest \
+    pandas/tests/test_indexing.py \
+    pandas/tests/test_frame.py \
+    -v -rA --tb=long -p no:cacheprovider --disable-warnings \
+    --junitxml=/dodo_agent_outputs/test-results.xml
+

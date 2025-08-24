@@ -119,3 +119,9 @@ doc/build/html/index.html
 doc/tmp.sv
 env/
 doc/source/savefig/
+.env
+.venv
+venv/
+ENV/
+env.bak/
+venv.bak/
